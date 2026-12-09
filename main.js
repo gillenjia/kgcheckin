@@ -126,7 +126,13 @@ async function main() {
         let vipExpiry = '未知'
         const vip_details = await send(`/user/vip/detail?timestrap=${Date.now()}`, "GET", headers)
         if (vip_details.status === 1 && Array.isArray(vip_details.data?.busi_vip) && vip_details.data.busi_vip.length > 0) {
-          vipExpiry = vip_details.data.busi_vip[0].vip_end_time
+          // 12-09修正: 原版只取 busi_vip[0]，可能显示短期1天VIP的到期时间，
+          // 与App会员中心显示的主VIP到期不一致。改为取所有条目里最晚的到期时间。
+          const endTimes = vip_details.data.busi_vip
+            .map(v => v && v.vip_end_time)
+            .filter(t => typeof t === 'string' && t.length > 0)
+            .sort()
+          vipExpiry = endTimes.length > 0 ? endTimes[endTimes.length - 1] : '未知'
           printBlue(`今天是：${date}`)
           printBlue(`VIP到期时间：${vipExpiry}\n`)
         } else {
@@ -137,7 +143,8 @@ async function main() {
 
         notifyResults.push({
           nickname: safeNickname,
-          status: listenStatus === '失败' || claimCount === 0 ? '部分失败' : '成功',
+          // 12-09修正: 手机先领过时 claimCount=0 属正常(今日已领取/次数用光)，不再误报部分失败
+          status: listenStatus === '失败' ? '部分失败' : '成功',
           listen: listenStatus,
           vipClaim: `${claimCount}/${claimTotal}`,
           vipExpiry,
