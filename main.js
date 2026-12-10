@@ -207,11 +207,22 @@ async function main() {
     }
   }
 
-  // 发送通知（确保即使 secret 更新失败也能发出）
-  try {
-    await sendNotify(title, content)
-  } catch (e) {
-    printYellow(`通知发送异常: ${e.message}`)
+  // 12-10修正: 一天多次错峰运行时，只在"真有新增领取"或"出现异常"时推送，
+  // 避免"今日已领取/次数已用光"的重复运行反复发 Bark 骚扰。
+  // 判据只用上面已有的 notifyResults 字段，不新增任何请求。
+  const hasNewClaim = notifyResults.some(r =>
+    r.listen === '成功' ||
+    (typeof r.vipClaim === 'string' && parseInt(r.vipClaim.split('/')[0], 10) > 0)
+  )
+  if (!hasNewClaim && !hasError && !secretError) {
+    printYellow('今日已领取且无异常，跳过通知（静默）')
+  } else {
+    // 发送通知（确保即使 secret 更新失败也能发出）
+    try {
+      await sendNotify(title, content)
+    } catch (e) {
+      printYellow(`通知发送异常: ${e.message}`)
+    }
   }
 
   if (Object.keys(errorMsg).length > 0) {
