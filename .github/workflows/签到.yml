@@ -2,7 +2,10 @@ name: 签到
 on:
   workflow_dispatch:
   schedule:
-    - cron: "3 16 * * *"
+    # 北京时间 = UTC+8；三个错峰点避开整点高峰，互为兜底
+    - cron: "27 23 * * *"   # 北京 07:27 / 美东前一天 18:27
+    - cron: "43 5 * * *"    # 北京 13:43 / 美东 00:43
+    - cron: "17 12 * * *"   # 北京 20:17 / 美东 07:17
 permissions:
   contents: read
   actions: write
