@@ -10,7 +10,129 @@ jobs:
     timeout-minutes: 8
     steps:
       - name: 检查北京时间当天是否已有成功签到
+        env:name: 签到状态检查
+on:
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: 检查北京时间当天是否已有成功签到，无则自动补跑
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BARK_KEY: ${{ secrets.BARK_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          from datetime import datetime, timezone, timedelta
+          from urllib.parse import quote
+
+          OWNER = "gillenjia"
+          REPO = "kgcheckin"
+          SIGN_WORKFLOW_ID = 446396981  # .github/workflows/签到.yml 的数字 ID
+
+          bj = timezone(timedelta(hours=8))
+          now_bj = datetime.now(bj)
+          today = now_bj.strftime("%Y-%m-%d")
+          start_bj = now_bj.replace(hour=0, minute=0, second=0, microsecond=0)
+          start_utc = start_bj.astimezone(timezone.utc)
+
+          token = os.environ.get("GH_TOKEN", "")
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "kg-checkin-guard",
+          }
+
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{OWNER}/{REPO}/actions/runs?per_page=100",
+              headers=headers,
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  data = json.load(r)
+          except Exception as e:
+              print("GitHub API 读取失败:", e)
+              raise
+
+          found = None
+          pending = None
+          for run in data.get("workflow_runs", []):
+              if run.get("workflow_id") != SIGN_WORKFLOW_ID:
+                  continue
+              if run.get("event") not in ("schedule", "workflow_dispatch"):
+                  continue
+              created = datetime.strptime(
+                  run["created_at"], "%Y-%m-%dT%H:%M:%SZ"
+              ).replace(tzinfo=timezone.utc)
+              if created < start_utc:
+                  continue
+              if run.get("conclusion") == "success":
+                  found = run
+                  break
+              if run.get("status") in ("queued", "in_progress", "waiting"):
+                  pending = run
+
+          if found:
+              print(
+                  f"OK {today}: 当天已有成功签到 run #{found['id']} "
+                  f"(event={found['event']}, created={found['created_at']})，静默不告警"
+              )
+              raise SystemExit(0)
+
+          # 当天没有成功 run。先看是否已有正在跑的签到，避免重复触发
+          if pending:
+              print(
+                  f"WAIT {today}: 当天签到 run #{pending['id']} 状态={pending['status']}，"
+                  "不重复触发，静默"
+              )
+              raise SystemExit(0)
+
+          # 当天确实没有签到 run 在跑 → 自动 dispatch 一次签到 workflow
+          print(f"FIX {today}: 当天无任何签到 run，自动触发补跑")
+          dispatch_url = (
+              f"https://api.github.com/repos/{OWNER}/{REPO}"
+              f"/actions/workflows/{SIGN_WORKFLOW_ID}/dispatches"
+          )
+          dispatch_req = urllib.request.Request(
+              dispatch_url,
+              data=json.dumps({"ref": "main"}).encode("utf-8"),
+              method="POST",
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "User-Agent": "kg-checkin-guard",
+              },
+          )
+          dispatched = False
+          try:
+              with urllib.request.urlopen(dispatch_req, timeout=25) as r:
+                  print("自动补跑 dispatch HTTP", r.status)
+              dispatched = True
+          except Exception as e:
+              print("自动补跑 dispatch 失败:", e)
+
+          # 推 Bark 告知结果（不再是"请手动"，而是"已自动补跑"）
+          key = os.environ.get("BARK_KEY", "")
+          if not key:
+              print("BARK_KEY 未配置，跳过通知")
+              raise SystemExit(0 if dispatched else 1)
+          title = f"酷狗签到自动补跑 {today}"
+          if dispatched:
+              body = "今日未检测到成功签到，已自动触发补跑（签到 workflow）。"
+          else:
+              body = "今日未检测到成功签到，且自动补跑触发失败，请手动 Run workflow。"
+          base = key if key.startswith("http") else "https://api.day.app/" + key
+          url = base + "/" + quote(title, safe="") + "/" + quote(body, safe="")
+          with urllib.request.urlopen(url, timeout=20) as r:
+              print("Bark HTTP", r.status)
+          PY
+
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BARK_KEY: ${{ secrets.BARK_KEY }}
         run: |
