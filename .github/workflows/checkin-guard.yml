@@ -1,0 +1,80 @@
+name: 签到状态检查
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: 检查北京时间当天是否已有成功签到
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BARK_KEY: ${{ secrets.BARK_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          from datetime import datetime, timezone, timedelta
+          from urllib.parse import quote
+
+          OWNER = "gillenjia"
+          REPO = "kgcheckin"
+          SIGN_WORKFLOW_ID = 446396981  # .github/workflows/签到.yml 的数字 ID
+
+          bj = timezone(timedelta(hours=8))
+          now_bj = datetime.now(bj)
+          today = now_bj.strftime("%Y-%m-%d")
+          start_bj = now_bj.replace(hour=0, minute=0, second=0, microsecond=0)
+          start_utc = start_bj.astimezone(timezone.utc)
+
+          token = os.environ.get("GH_TOKEN", "")
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{OWNER}/{REPO}/actions/runs?per_page=100",
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "kg-checkin-guard",
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  data = json.load(r)
+          except Exception as e:
+              print("GitHub API 读取失败:", e)
+              raise
+
+          found = None
+          for run in data.get("workflow_runs", []):
+              if run.get("workflow_id") != SIGN_WORKFLOW_ID:
+                  continue
+              if run.get("event") not in ("schedule", "workflow_dispatch"):
+                  continue
+              if run.get("conclusion") != "success":
+                  continue
+              created = datetime.strptime(
+                  run["created_at"], "%Y-%m-%dT%H:%M:%SZ"
+              ).replace(tzinfo=timezone.utc)
+              if created >= start_utc:
+                  found = run
+                  break
+
+          if found:
+              print(
+                  f"OK {today}: 当天已有成功签到 run #{found['id']} "
+                  f"(event={found['event']}, created={found['created_at']})，静默不告警"
+              )
+          else:
+              print(f"ALERT {today}: 当天无任何成功签到 run，发送 Bark 告警")
+              key = os.environ.get("BARK_KEY", "")
+              if not key:
+                  print("BARK_KEY 未配置，无法发送告警")
+                  raise SystemExit(1)
+              title = f"酷狗签到告警 {today}"
+              body = "今日无成功签到 run，请到 GitHub 手动 Run workflow 补签"
+              base = key if key.startswith("http") else "https://api.day.app/" + key
+              url = base + "/" + quote(title, safe="") + "/" + quote(body, safe="")
+              with urllib.request.urlopen(url, timeout=20) as r:
+                  print("Bark HTTP", r.status)
+          PY
